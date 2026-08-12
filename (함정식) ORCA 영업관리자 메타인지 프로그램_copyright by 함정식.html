@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>O.R.C.A 메타인지 진단 시스템</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- html2canvas -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'orca-dark': '#0a0a0a',
+                        'orca-gray': '#1a1a1a',
+                        'orca-gold': '#d4af37',
+                        'orca-gold-hover': '#f9d77e',
+                        'orca-danger': '#ef4444'
+                    },
+                    fontFamily: {
+                        sans: ['Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
+        
+        body { background-color: #0a0a0a; color: #f5f5f5; -webkit-tap-highlight-color: transparent; }
+        
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #1a1a1a; }
+        ::-webkit-scrollbar-thumb { background: #d4af37; border-radius: 3px; }
+
+        input[type=range] { -webkit-appearance: none; width: 100%; background: transparent; }
+        input[type=range]:focus { outline: none; }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none; height: 24px; width: 24px; border-radius: 50%; background: #d4af37;
+            cursor: pointer; margin-top: -10px; box-shadow: 0 0 10px rgba(212,175,55,0.5); transition: transform 0.1s;
+        }
+        input[type=range]::-webkit-slider-thumb:active { transform: scale(1.1); }
+        input[type=range]::-webkit-slider-runnable-track { width: 100%; height: 4px; cursor: pointer; background: #333; border-radius: 2px; }
+        
+        .scale-radio input[type="radio"] { display: none; }
+        .scale-radio label {
+            display: inline-flex; justify-content: center; align-items: center;
+            width: 32px; height: 32px; border-radius: 50%; border: 1px solid #444;
+            cursor: pointer; transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+            font-size: 0.875rem; color: #888; background-color: #111;
+        }
+        @media (min-width: 640px) { .scale-radio label { width: 40px; height: 40px; font-size: 1rem; } }
+        .scale-radio input[type="radio"]:checked + label {
+            background-color: #d4af37; border-color: #d4af37; color: #000; font-weight: bold;
+            box-shadow: 0 0 15px rgba(212,175,55,0.4); transform: scale(1.1);
+        }
+        
+        /* PNG 렌더링용 단일 컨테이너 (화면 밖, 세로로 길게 누적) */
+        #export-renderer {
+            position: fixed; top: 200%; left: 0; width: 800px; z-index: -9999;
+            background-color: #121212; display: flex; flex-direction: column;
+        }
+        .export-section {
+            width: 800px; min-height: 1131px; padding: 60px; box-sizing: border-box; 
+            position: relative; overflow: hidden; border-bottom: 2px dashed #333;
+            font-family: 'Pretendard', sans-serif; color: #f5f5f5;
+            display: flex; flex-direction: column;
+        }
+        .bg-pattern {
+            position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+            background-image: linear-gradient(#1f1f1f 1px, transparent 1px), linear-gradient(90deg, #1f1f1f 1px, transparent 1px);
+            background-size: 20px 20px; opacity: 0.2; z-index: 0;
+        }
+        .content-layer { position: relative; z-index: 1; flex-grow: 1; display: flex; flex-direction: column; }
+    </style>
+</head>
+<body class="font-sans antialiased text-gray-200">
+
+    <div id="toast-container" class="fixed top-5 left-1/2 transform -translate-x-1/2 z-[100] flex flex-col gap-2 w-full max-w-sm px-4 pointer-events-none"></div>
+
+    <main id="app-root" class="max-w-4xl mx-auto min-h-screen flex flex-col justify-center py-10 px-4 sm:px-6 relative">
+        <header class="text-center mb-8">
+            <h1 class="text-4xl sm:text-5xl font-extrabold tracking-wider text-white mb-2">O.R.<span class="text-orca-gold">C</span>.A</h1>
+            <p class="text-sm text-gray-400 tracking-widest uppercase">Octagonal Radar Capacity Assessment</p>
+        </header>
+
+        <div id="view-container" class="relative w-full"></div>
+    </main>
+
+    <!-- 원본 PNG 렌더링 타겟 -->
+    <div id="export-renderer"></div>
+
+    <script>
+        class OrcaSystem {
+            constructor() {
+                this.state = {
+                    view: 'STEP_1',
+                    userInfo: { branch: '', name: '', birth: '', role: '' },
+                    pred: { P: 50, S: 50, R: 50, T: 50 },
+                    targetCode: null,
+                    questions: [], answers: {}, currentPage: 0,
+                    stats: null, actual: null, archetype: null, reliability: null, charts: []
+                };
+
+                this.dom = {
+                    viewContainer: document.getElementById('view-container'),
+                    exportRenderer: document.getElementById('export-renderer'),
+                    toastContainer: document.getElementById('toast-container')
+                };
+
+                this.chartLabels = ['개인영업(P)', '기존안정(S)', '계획통제(R)', '데이터분석(T)', '조직육성(B)', '신규개척(H)', '상황유연(F)', '대면장악(C)'];
+                this.maxScore = 56;
+
+                this.init();
+            }
+
+            init() {
+                this.state.questions = this.shuffleArray([...this.getQuestionsDB()]);
+                this.render();
+            }
+
+            getQuestionsDB() {
+                return [
+                    { id: 'P1', type: 'P', text: '외부 통제 없이 스스로 목표와 스케줄을 철저히 지킨다.' },
+                    { id: 'P2', type: 'P', text: '돌발 변수 발생 시 타인 조언보다 스스로 즉각 해결책을 찾는다.' },
+                    { id: 'P3', type: 'P', text: '남을 가르치기보다 내 개인 실적 극대화가 훨씬 생산적이다.' },
+                    { id: 'P4', type: 'P', text: '나만의 화법으로 단독 클로징을 할 때 가장 큰 성취감을 느낀다.' },
+                    { id: 'P5', type: 'P', text: '나 개인의 무기(지식, 스킬)를 날카롭게 벼리는 데 가장 시간을 쓴다.' },
+                    { id: 'P6', type: 'P', text: '오직 내 개인의 능력으로 만든 압도적 수수료에서 희열을 느낀다.' },
+                    { id: 'P7', type: 'P', text: '슬럼프가 와도 남의 위로보다 내 루틴을 늘려 스스로 극복한다.' },
+                    { id: 'P8', type: 'P', text: '내 업무 방식에 누군가 참견하거나 통제하려 드는 것을 극도로 싫어한다.' },
+                    { id: 'B1', type: 'B', text: '내가 체득한 노하우를 매뉴얼화해 신입이 복제하도록 만드는 데 탁월하다.' },
+                    { id: 'B2', type: 'B', text: '새로운 사람에게 비전을 제시하고 합류를 설득하는 리쿠르팅에 자신 있다.' },
+                    { id: 'B3', type: 'B', text: '직접 하기보다 역량 있는 자에게 위임해 파이를 키우는 것이 진짜 비즈니스다.' },
+                    { id: 'B4', type: 'B', text: '나 혼자 압도적 실적을 내기보다 팀원 다수가 실적을 내는 구조에 매력을 느낀다.' },
+                    { id: 'B5', type: 'B', text: '부진한 팀원에게 위로를 넘어 정확한 문제 진단과 해결책을 제시할 수 있다.' },
+                    { id: 'B6', type: 'B', text: '단기 실적 압박보다 조직 내 결속력, 동기부여, 규율 세팅이 롱런의 핵심이다.' },
+                    { id: 'B7', type: 'B', text: '다수 앞에서 조회를 주도하며 분위기를 장악하고 에너지를 불어넣는 데 능숙하다.' },
+                    { id: 'B8', type: 'B', text: '단순 영업자를 넘어 궁극적으로 거대 조직을 경영하는 사업가 마인드가 있다.' },
+                    { id: 'S1', type: 'S', text: '성과에 따라 급여가 요동치기보다 안정적 소득 기반이 있을 때 심리적 안정을 느낀다.' },
+                    { id: 'S2', type: 'S', text: '폭발적으로 무리하기보다 매일 일정한 에너지를 균일하게 유지하며 일한다.' },
+                    { id: 'S3', type: 'S', text: '불확실한 새로운 시장보다 실패 리스크가 적고 기 확보된 고객군(DB)에 집중한다.' },
+                    { id: 'S4', type: 'S', text: '무조건 많이 만나기보다 사전 분석을 통해 계약 확률 높은 고객만 선별해 만난다.' },
+                    { id: 'S5', type: 'S', text: '확보된 DB나 기계약자를 꼼꼼히 챙기며 추가 계약, 소개를 이끌어내는 관리에 탁월하다.' },
+                    { id: 'S6', type: 'S', text: '변동성 큰 환경보다 내 스케줄이 완벽히 통제 가능한 범위 내에 있을 때 편하다.' },
+                    { id: 'S7', type: 'S', text: '단기 실적을 위해 생활 패턴과 루틴이 무너지는 것을 경계하며 일관성을 중시한다.' },
+                    { id: 'S8', type: 'S', text: '즉흥적 시도보다 회사가 제공한 정해진 매뉴얼과 시스템 안에서 움직이는 것을 선호한다.' },
+                    { id: 'H1', type: 'H', text: '고정 소득보다 리스크를 감수해도 무한대로 벌 수 있는 성과제 구조에서 피가 끓는다.' },
+                    { id: 'H2', type: 'H', text: '연고 없는 낯선 시장(개척, 법인)에 뛰어들어 실적을 만드는 야생의 능력이 뛰어나다.' },
+                    { id: 'H3', type: 'H', text: '강력한 동기부여(프로모션)가 생기면 밤낮없이 폭발적으로 몰입해 단기 성과를 휩쓴다.' },
+                    { id: 'H4', type: 'H', text: '수많은 거절에도 개의치 않고 다음 고객을 찾는 강철 멘탈과 압도적 활동량이 있다.' },
+                    { id: 'H5', type: 'H', text: '까다로운 고객을 강력한 화법으로 뚫어내고 쟁취할 때 짜릿함을 느낀다.' },
+                    { id: 'H6', type: 'H', text: '예측 불허의 거친 현장이나 돌발 상황 앞에서도 동물적 감각으로 기회를 포착한다.' },
+                    { id: 'H7', type: 'H', text: '새 방식을 시도할 때 손실에 대한 두려움보다 일단 부딪혀보는 실행력이 앞선다.' },
+                    { id: 'H8', type: 'H', text: '경쟁자들과의 랭킹 경쟁이 치열해질수록 승부욕이 불타며 실적이 수직 상승한다.' },
+                    { id: 'R1', type: 'R', text: '하루 스케줄이 아침 계획대로 한 치의 오차 없이 흘러갈 때 심리적 안정을 느낀다.' },
+                    { id: 'R2', type: 'R', text: '컨디션과 무관하게 매일 정해진 활동량을 기계적으로 채워낸다.' },
+                    { id: 'R3', type: 'R', text: '고객의 약속 취소 등 내가 통제할 수 없는 돌발 변수 발생 시 극심한 스트레스를 받는다.' },
+                    { id: 'R4', type: 'R', text: '고객을 만나기 전 예상 질문/스크립트를 완벽하게 세팅해 두어야 직성이 풀린다.' },
+                    { id: 'R5', type: 'R', text: '단기간 철야보다 매일 정해진 시간 동안 일정한 에너지를 쏟는 것이 장기적 성과에 유리하다.' },
+                    { id: 'R6', type: 'R', text: '복잡한 업무라도 매일 반복 가능한 단순한 루틴으로 쪼개고 공식화하는 데 탁월하다.' },
+                    { id: 'R7', type: 'R', text: '개인의 직관보다 누적된 데이터와 정해진 매뉴얼을 따를 때 성공률이 높다고 믿는다.' },
+                    { id: 'R8', type: 'R', text: '영업 활동 종료 후 귀찮아도 활동량과 상담 내용을 꼼꼼히 기록하고 복기하는 습관이 있다.' },
+                    { id: 'F1', type: 'F', text: '상담 중 엉뚱한 변수가 튀어나와도 당황하지 않고 순발력 있게 대화를 리드한다.' },
+                    { id: 'F2', type: 'F', text: '이거다 싶은 목표가 생기면 평소 루틴을 깨고서라도 폭발적으로 몰입해 결과를 낸다.' },
+                    { id: 'F3', type: 'F', text: '정해진 대본보다 현장에서 고객의 표정과 분위기를 읽고 유동적으로 화법을 바꾼다.' },
+                    { id: 'F4', type: 'F', text: '빡빡한 스케줄보다 상황에 맞춰 유연하게 일정을 조율할 때 능률이 더 잘 나온다.' },
+                    { id: 'F5', type: 'F', text: '갑작스런 이슈(제도 변경 등)가 터졌을 때 즉각 치고 들어가는 게릴라 기동력에 강하다.' },
+                    { id: 'F6', type: 'F', text: '매일 똑같은 반복 업무보다 끊임없이 새로운 환경과 돌발 상황이 주어지는 현장을 즐긴다.' },
+                    { id: 'F7', type: 'F', text: '뻔한 화법을 벗어나 나만의 변칙적이고 독창적인 방법으로 고객의 마음을 훅킹한다.' },
+                    { id: 'F8', type: 'F', text: '사무실에서 계획을 세우는 것보다 일단 현장에서 사람들과 부딪히며 타개할 때 에너지를 얻는다.' },
+                    { id: 'T1', type: 'T', text: '비대면 채널(줌, 통화, 카톡)만으로도 고객과 신뢰를 쌓고 계약을 체결하는 데 능숙하다.' },
+                    { id: 'T2', type: 'T', text: '복잡한 약관과 제도를 고객이 이해하기 쉽게 논리적으로 요약 전달하는 능력이 탁월하다.' },
+                    { id: 'T3', type: 'T', text: '감정 호소보다 정확한 통계치와 보장 분석 데이터를 근거로 제시할 때 설득률이 높다.' },
+                    { id: 'T4', type: 'T', text: '계약 체결 후에도 갱신/청구 등을 시스템으로 세팅해 꼼꼼히 관리하는 CS역량이 있다.' },
+                    { id: 'T5', type: 'T', text: '사전에 기계약 증권을 철저히 분석해 논리적 빈틈없는 완벽한 포트폴리오를 구성한다.' },
+                    { id: 'T6', type: 'T', text: '개별 안부보다 자동화된 메시지나 정기 정보 제공으로 다수를 스마트하게 관리한다.' },
+                    { id: 'T7', type: 'T', text: '고객의 감정적 반응에도 흔들리지 않고 철저히 객관적이고 이성적인 솔루션을 제안한다.' },
+                    { id: 'T8', type: 'T', text: '패드/노션 등 디지털 시각 자료를 세련되게 활용해 전문가로서의 신뢰감을 준다.' },
+                    { id: 'C1', type: 'C', text: '모니터/전화기 너머보다 직접 눈을 보고 현장 공기를 압도할 때 내 능력이 100% 발휘된다.' },
+                    { id: 'C2', type: 'C', text: '처음 만나는 낯선 사람과도 불과 몇 분 안에 깊은 공감대와 인간적 호감을 이끌어낸다.' },
+                    { id: 'C3', type: 'C', text: '상담 막바지 망설이는 고객에게 강력하고 확신에 찬 화법으로 사인을 끌어내는 클로징에 절대 자신 있다.' },
+                    { id: 'C4', type: 'C', text: '고객의 미세한 표정/말투만 보고도 겉으로 말하지 않는 숨은 니즈와 진짜 거절 이유를 꿰뚫어 본다.' },
+                    { id: 'C5', type: 'C', text: '딱딱한 숫자보다 뇌리에 박히는 생생한 보상 사례나 스토리텔링으로 감정을 타격한다.' },
+                    { id: 'C6', type: 'C', text: '고객이 강한 거절을 할 때 물러서지 않고 정면으로 부딪혀 분위기를 내 쪽으로 반전시킨다.' },
+                    { id: 'C7', type: 'C', text: '상품에 대한 내 확신과 열정을 온전히 전이시켜 결과적으로 나를 믿고 사인하게 만든다.' },
+                    { id: 'C8', type: 'C', text: '사전 준비가 부족해도 현장에서 펜 한 자루 쥐고 종이에 써가며 대화하는 것만으로 계약을 따오는 야생의 전투력이 있다.' }
+                ];
+            }
+
+            getTargetPositions() {
+                return {
+                    "S1": { type: "영업", name: "압도적 실적 탑 플레이어", ideals: { P: 54, B: 11, S: 28, H: 48, R: 39, F: 34, T: 34, C: 50 } },
+                    "S2": { type: "영업", name: "기존 DB/고객 전문 클로저", ideals: { P: 45, B: 17, S: 48, H: 17, R: 48, F: 22, T: 34, C: 48 } },
+                    "S3": { type: "영업", name: "거절을 뚫는 야생 개척자", ideals: { P: 48, B: 17, S: 11, H: 54, R: 22, F: 50, T: 22, C: 54 } },
+                    "S4": { type: "영업", name: "법인/CEO 전문 컨설턴트", ideals: { P: 39, B: 22, S: 22, H: 48, R: 28, F: 45, T: 48, C: 45 } },
+                    "S5": { type: "영업", name: "데이터 기반 스마트 설계사", ideals: { P: 42, B: 17, S: 39, H: 22, R: 48, F: 22, T: 54, C: 28 } },
+                    "M1": { type: "관리", name: "다채널 DB 창출 시스템 빌더", ideals: { P: 17, B: 54, S: 22, H: 48, R: 39, F: 45, T: 48, C: 28 } },
+                    "M2": { type: "관리", name: "100명 규모 총괄 본부장", ideals: { P: 17, B: 54, S: 34, H: 39, R: 48, F: 34, T: 39, C: 45 } },
+                    "M3": { type: "관리", name: "교육/매뉴얼 특화 지점장", ideals: { P: 22, B: 50, S: 39, H: 17, R: 54, F: 22, T: 45, C: 34 } },
+                    "M4": { type: "관리", name: "리스크 헷지형 안정 리더", ideals: { P: 22, B: 45, S: 54, H: 11, R: 50, F: 17, T: 39, C: 28 } },
+                    "M5": { type: "관리", name: "조직 결속/감성 리더", ideals: { P: 22, B: 48, S: 45, H: 22, R: 34, F: 45, T: 22, C: 50 } }
+                };
+            }
+
+            getArchetypes() {
+                return {
+                    "PSRT": { name: "정밀 타격 스나이퍼", person: "이병철 (삼성 창업주)", desc: "철저한 데이터와 통제된 환경 속에서 안정적인 고수익을 창출합니다. 불확실성을 혐오하며 완벽히 계산된 확률에만 베팅하는 빈틈없는 사업가입니다." },
+                    "PSRC": { name: "신뢰의 멘토", person: "유재석 (국민 MC)", desc: "안정적인 관계망을 바탕으로 특유의 성실함과 대면 장악력을 통해 확고한 입지를 다집니다. 무리한 개척보다 루틴과 타인을 아우르는 공감력이 무기입니다." },
+                    "PSFT": { name: "유연한 전술가", person: "류성룡 (서애)", desc: "기본적 안정을 추구하되 상황 변화에 유연하고 논리적으로 대처합니다. 감정에 휩쓸리지 않고 데이터를 믿으며 변수를 능숙하게 통제하는 실무 전략가입니다." },
+                    "PSFC": { name: "천부적 공감러", person: "오은영 (정신건강의학과 전문의)", desc: "유연한 상황 대처와 압도적인 감성 장악력으로 1:1 관계를 지배합니다. 탁월한 소통 능력과 공감력으로 이탈 없는 강력한 충성 팬덤을 구축합니다." },
+                    "PHRT": { name: "냉철한 승부사", person: "서정진 (셀트리온 회장)", desc: "공격적으로 신규 시장을 개척하지만, 지극히 통제되고 데이터에 기반하여 움직입니다. 차가운 이성과 야성을 완벽히 겸비한 거침없는 사냥꾼입니다." },
+                    "PHRC": { name: "불도저 클로저", person: "정주영 (현대 창업주)", desc: "거침없는 개척 정신과 강력한 현장 장악력으로 시장을 휩씁니다. 거절을 두려워하지 않고 일단 부딪혀 타개해내는 압도적 추진력이 최대 강점입니다." },
+                    "PHFT": { name: "게릴라 혁신가", person: "김범수 (카카오 창업주)", desc: "변칙적이고 유연한 사고로 전혀 새로운 시장을 뚫어냅니다. 감성보다는 날카로운 논리와 타의 추종을 불허하는 차별화로 기존의 판을 뒤엎습니다." },
+                    "PHFC": { name: "야생의 사자", person: "박진영 (JYP 대표)", desc: "본능적인 감각과 압도적 에너지로 미지의 영역에 뛰어듭니다. 사람을 홀리는 카리스마와 타고난 감각으로 척박한 환경에서도 스스로 기회를 창출합니다." },
+                    "BSRT": { name: "초격차 관리자", person: "권오현 (전 삼성전자 회장)", desc: "거대한 조직을 흔들림 없이 유지하는 관리의 달인입니다. 정교한 데이터와 매뉴얼, 철저한 룰(Rule)을 통해 조직을 기계처럼 정밀하고 압도적으로 운영합니다." },
+                    "BSRC": { name: "덕장 리더", person: "이순신 (충무공)", desc: "조직 안정을 최우선으로 하며, 철저한 대비(루틴)와 감성 리더십을 겸비했습니다. 어떠한 위기 속에서도 결속력이 무너지지 않는 굳건한 부대를 만듭니다." },
+                    "BSFT": { name: "전략적 조율자", person: "정약용 (다산)", desc: "조직 내 갈등과 외부 변화에 유연하게 대처하며 탄탄한 논리로 조직을 이끕니다. 주먹구구식 영업을 극도로 혐오하는 합리적인 시스템 구축자입니다." },
+                    "BSFC": { name: "공감형 카운슬러", person: "백종원 (더본코리아 대표)", desc: "친근하고 유연하며 따뜻한 태도로 사람의 마음을 얻습니다. 실적 압박보다는 인간적인 신뢰와 감성 터치로 조직의 이탈률을 막고 다독이는 포근한 리더입니다." },
+                    "BHRT": { name: "제국의 설계자", person: "광개토대왕", desc: "공격적인 영토(시장) 확장을 꾀하면서도 철저한 규율과 데이터로 내부를 빈틈없이 통제합니다. 거대한 비즈니스 제국을 건설할 냉철하고 강력한 지휘관입니다." },
+                    "BHRC": { name: "카리스마 군주", person: "이성계 (조선 태조)", desc: "스스로 앞장서 야생을 돌파하며 조직원을 이끕니다. 압도적인 장악력과 리더십으로 추종자를 만들어내며 단기간에 거대 조직을 구축하는 제왕적 타입니다." },
+                    "BHFT": { name: "혁신적 선구자", person: "방시혁 (하이브 의장)", desc: "전례 없는 비전을 제시하며 조직을 유연하고 변칙적으로 이끕니다. 감정적 교류보다 차가운 통찰력과 압도적인 시스템 스케일, 기획력으로 거대 무리를 이끕니다." },
+                    "BHFC": { name: "광신의 교주", person: "정도전 (삼봉)", desc: "거침없는 확장력과 압도적인 감성 장악력을 지녔습니다. 차가운 논리보다는 끓어오르는 비전과 카리스마를 불어넣어 새로운 시대(조직)를 건설하는 타입입니다." }
+                };
+            }
+
+            shuffleArray(array) {
+                for (let i = array.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [array[i], array[j]] = [array[j], array[i]];
+                }
+                return array;
+            }
+
+            setState(newState) {
+                this.state = { ...this.state, ...newState };
+                this.render();
+            }
+
+            showToast(message, type = 'error') {
+                const toast = document.createElement('div');
+                toast.className = `px-6 py-4 rounded shadow-2xl text-sm font-bold text-white transform transition-all duration-300 translate-y-[-20px] opacity-0 ${type === 'error' ? 'bg-orca-danger' : 'bg-orca-gold text-black'}`;
+                toast.innerText = message;
+                this.dom.toastContainer.appendChild(toast);
+                requestAnimationFrame(() => {
+                    toast.classList.remove('translate-y-[-20px]', 'opacity-0');
+                    toast.classList.add('translate-y-0', 'opacity-100');
+                });
+                setTimeout(() => {
+                    toast.classList.remove('translate-y-0', 'opacity-100');
+                    toast.classList.add('translate-y-[-20px]', 'opacity-0');
+                    setTimeout(() => toast.remove(), 300);
+                }, 3000);
+            }
+
+            render() {
+                this.state.charts.forEach(chart => chart.destroy());
+                this.state.charts = [];
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+
+                switch (this.state.view) {
+                    case 'STEP_1': this.renderStep1(); break;
+                    case 'STEP_2': this.renderStep2(); break;
+                    case 'STEP_3': this.renderStep3(); break;
+                    case 'STEP_4': this.renderStep4(); break;
+                    case 'LOADING': this.renderLoading(); break;
+                }
+            }
+
+            renderStep1() {
+                this.dom.viewContainer.innerHTML = `
+                    <section class="bg-orca-gray p-6 sm:p-10 rounded-xl border border-gray-800 shadow-2xl animate-fade-in max-w-3xl mx-auto">
+                        <h2 class="text-2xl font-bold mb-6 text-orca-gold border-b border-gray-700 pb-3">Step 1. 진단자 정보 입력</h2>
+                        <form id="form-step-1" class="space-y-6">
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div><label class="block text-sm text-gray-400 mb-2">소속 본부</label><select id="info-branch" required class="w-full bg-[#111] border border-gray-700 rounded px-4 py-3 text-white focus:outline-none focus:border-orca-gold"><option value="">선택하십시오</option><option value="로얄" ${this.state.userInfo.branch === '로얄' ? 'selected' : ''}>로얄</option><option value="멤버스" ${this.state.userInfo.branch === '멤버스' ? 'selected' : ''}>멤버스</option><option value="원탑" ${this.state.userInfo.branch === '원탑' ? 'selected' : ''}>원탑</option><option value="위너스" ${this.state.userInfo.branch === '위너스' ? 'selected' : ''}>위너스</option><option value="파트너스" ${this.state.userInfo.branch === '파트너스' ? 'selected' : ''}>파트너스</option></select></div>
+                                <div><label class="block text-sm text-gray-400 mb-2">이름</label><input type="text" id="info-name" required value="${this.state.userInfo.name}" class="w-full bg-[#111] border border-gray-700 rounded px-4 py-3 text-white focus:outline-none focus:border-orca-gold" placeholder="성명"></div>
+                                <div><label class="block text-sm text-gray-400 mb-2">생년월일</label><input type="date" id="info-birth" required value="${this.state.userInfo.birth}" class="w-full bg-[#111] border border-gray-700 rounded px-4 py-3 text-white focus:outline-none focus:border-orca-gold"></div>
+                                <div><label class="block text-sm text-gray-400 mb-2">업무 구분</label><select id="info-role" required class="w-full bg-[#111] border border-gray-700 rounded px-4 py-3 text-white focus:outline-none focus:border-orca-gold"><option value="">선택하십시오</option><option value="신입" ${this.state.userInfo.role === '신입' ? 'selected' : ''}>신입 (1년 미만)</option><option value="경력" ${this.state.userInfo.role === '경력' ? 'selected' : ''}>경력 영업자</option><option value="관리자" ${this.state.userInfo.role === '관리자' ? 'selected' : ''}>관리자 (팀/지점/본부장)</option></select></div>
+                            </div>
+                            <button type="submit" class="w-full bg-orca-gold text-black font-bold py-4 rounded hover:bg-orca-gold-hover transition mt-8 text-lg">메타인지 사전 예측으로 (Next)</button>
+                        </form>
+                    </section>
+                `;
+                document.getElementById('form-step-1').addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    this.state.userInfo = { branch: document.getElementById('info-branch').value, name: document.getElementById('info-name').value, birth: document.getElementById('info-birth').value, role: document.getElementById('info-role').value };
+                    this.setState({ view: 'STEP_2' });
+                });
+            }
+
+            renderStep2() {
+                const targets = this.getTargetPositions();
+                const salesTargets = Object.entries(targets).filter(([k, v]) => v.type === '영업');
+                const managerTargets = Object.entries(targets).filter(([k, v]) => v.type === '관리');
+
+                this.dom.viewContainer.innerHTML = `
+                    <section class="bg-orca-gray p-6 sm:p-10 rounded-xl border border-gray-800 shadow-2xl animate-fade-in max-w-3xl mx-auto">
+                        <h2 class="text-2xl font-bold mb-2 text-orca-gold border-b border-gray-700 pb-3">Step 2. 메타인지 자아 예측</h2>
+                        <p class="text-sm text-gray-400 mb-8 break-keep">본인이 생각하는 현재 자신의 업무 성향(강점)을 직관적으로 조율하십시오. 좌우로 당겨 비율을 조정합니다.</p>
+                        
+                        <div class="space-y-12 mb-12">
+                            ${this.createDescriptiveSlider('P', 'B', '개인영업 / 단독돌파', '조직육성 / 시스템구축', '스스로 실적을 뚫어내는 능력이 강합니까, 타인을 교육하고 매뉴얼화 하는 능력이 강합니까?', 100 - this.state.pred.P)}
+                            ${this.createDescriptiveSlider('S', 'H', '기존시장 / 안정관리', '신규개척 / 야생사냥', '확보된 DB와 기계약자 관리에 능합니까, 연고 없는 거친 시장 개척에 능합니까?', 100 - this.state.pred.S)}
+                            ${this.createDescriptiveSlider('R', 'F', '계획통제 / 규율준수', '상황유연 / 순발력', '미리 세운 계획과 루틴을 따를 때 편합니까, 돌발 상황에서 유동적으로 대처할 때 에너지가 솟습니까?', 100 - this.state.pred.R)}
+                            ${this.createDescriptiveSlider('T', 'C', '데이터분석 / 비대면', '대면장악 / 감성타격', '객관적 통계와 분석 자료로 설득합니까, 현장의 분위기와 강력한 화법으로 클로징을 압도합니까?', 100 - this.state.pred.T)}
+                        </div>
+
+                        <div class="mb-10 p-6 bg-[#111] rounded border border-gray-700">
+                            <label class="block text-base font-bold text-orca-gold mb-4">궁극적으로 지향하는 포지션 (목표 설정)</label>
+                            <select id="target-position" class="w-full bg-[#222] border border-gray-600 rounded px-4 py-4 text-white focus:outline-none focus:border-orca-gold text-sm sm:text-base">
+                                <option value="">정확한 목표 포지션을 선택하십시오</option>
+                                <optgroup label="[ 영업자 트랙 ] - 개인 성과 극대화">
+                                    ${salesTargets.map(([k, v]) => `<option value="${k}" ${this.state.targetCode === k ? 'selected' : ''}>${v.name}</option>`).join('')}
+                                </optgroup>
+                                <optgroup label="[ 관리자 트랙 ] - 조직 및 시스템 운영">
+                                    ${managerTargets.map(([k, v]) => `<option value="${k}" ${this.state.targetCode === k ? 'selected' : ''}>${v.name}</option>`).join('')}
+                                </optgroup>
+                            </select>
+                        </div>
+
+                        <div class="flex gap-4">
+                            <button id="btn-prev-1" class="w-1/3 bg-gray-800 text-white font-bold py-4 rounded hover:bg-gray-700 transition text-lg">이전</button>
+                            <button id="btn-next-3" class="w-2/3 bg-orca-gold text-black font-bold py-4 rounded hover:bg-orca-gold-hover transition text-lg shadow-[0_0_15px_rgba(212,175,55,0.2)]">본 진단 시작 (64문항)</button>
+                        </div>
+                    </section>
+                `;
+
+                ['P', 'S', 'R', 'T'].forEach(key => {
+                    const slider = document.getElementById(`slider-${key}`);
+                    const label = document.getElementById(`val-${key}`);
+                    slider.addEventListener('input', (e) => {
+                        const val = parseInt(e.target.value, 10);
+                        label.innerText = `${100 - val} : ${val}`;
+                    });
+                });
+
+                document.getElementById('btn-prev-1').addEventListener('click', () => { this.syncStep2State(); this.setState({ view: 'STEP_1' }); });
+                document.getElementById('btn-next-3').addEventListener('click', () => {
+                    this.syncStep2State();
+                    if (!this.state.targetCode) return this.showToast('지향하는 목표 포지션을 반드시 선택해야 합니다.');
+                    this.setState({ view: 'STEP_3', currentPage: 0 });
+                });
+            }
+
+            createDescriptiveSlider(leftKey, rightKey, leftTitle, rightTitle, desc, initialValue) {
+                return `
+                    <div class="border border-gray-800 p-4 sm:p-5 rounded-lg bg-[#151515]">
+                        <p class="text-gray-400 text-xs sm:text-sm mb-4 break-keep">${desc}</p>
+                        <div class="flex justify-between items-end mb-3">
+                            <div class="w-2/5"><span class="text-white font-bold text-sm sm:text-base block">${leftTitle}</span><span class="text-gray-500 text-xs">[${leftKey}] 성향</span></div>
+                            <span id="val-${leftKey}" class="text-orca-gold font-mono w-1/5 text-center text-lg sm:text-xl font-bold pb-1">${100-initialValue} : ${initialValue}</span>
+                            <div class="w-2/5 text-right"><span class="text-white font-bold text-sm sm:text-base block">${rightTitle}</span><span class="text-gray-500 text-xs">[${rightKey}] 성향</span></div>
+                        </div>
+                        <input type="range" id="slider-${leftKey}" min="0" max="100" step="5" value="${initialValue}" class="mt-2">
+                    </div>
+                `;
+            }
+
+            syncStep2State() {
+                this.state.targetCode = document.getElementById('target-position').value;
+                this.state.pred.P = 100 - parseInt(document.getElementById('slider-P').value, 10);
+                this.state.pred.S = 100 - parseInt(document.getElementById('slider-S').value, 10);
+                this.state.pred.R = 100 - parseInt(document.getElementById('slider-R').value, 10);
+                this.state.pred.T = 100 - parseInt(document.getElementById('slider-T').value, 10);
+            }
+
+            renderStep3() {
+                const pageSize = 8;
+                const startIdx = this.state.currentPage * pageSize;
+                const pageQuestions = this.state.questions.slice(startIdx, startIdx + pageSize);
+                const totalPages = Math.ceil(this.state.questions.length / pageSize);
+                let answeredInPage = pageQuestions.filter(q => this.state.answers[q.id]).length;
+
+                this.dom.viewContainer.innerHTML = `
+                    <section class="animate-fade-in pb-28 max-w-3xl mx-auto">
+                        <div class="sticky top-0 bg-[#0a0a0a] z-40 py-4 border-b border-gray-800 mb-6 flex justify-between items-end backdrop-blur bg-opacity-90 px-2">
+                            <div><h2 class="text-xl font-bold text-orca-gold">실무 역량 진단 (${this.state.currentPage + 1}/${totalPages})</h2><p class="text-xs text-gray-500 mt-1">현장에서의 내 모습을 직관적으로 판단하십시오.</p></div>
+                            <div class="text-right"><span id="progress-text" class="text-xl font-mono font-bold ${answeredInPage === pageSize ? 'text-orca-gold' : 'text-white'}">${answeredInPage}</span> <span class="text-sm text-gray-500">/ ${pageSize}</span></div>
+                        </div>
+                        <div class="space-y-6">${pageQuestions.map((q, i) => this.createQuestionHTML(q, startIdx + i + 1)).join('')}</div>
+                        <div class="fixed bottom-0 left-0 w-full bg-[#0a0a0a] border-t border-gray-800 p-4 z-50 flex justify-center backdrop-blur bg-opacity-95">
+                            <div class="w-full max-w-3xl flex gap-3">
+                                ${this.state.currentPage > 0 ? `<button id="btn-prev-q" class="w-1/4 bg-gray-800 text-white font-bold py-4 rounded transition hover:bg-gray-700 text-lg">이전</button>` : ''}
+                                <button id="btn-next-q" class="${this.state.currentPage > 0 ? 'w-3/4' : 'w-full'} bg-orca-gold text-black font-bold py-4 rounded text-lg hover:bg-orca-gold-hover transition shadow-[0_0_15px_rgba(212,175,55,0.2)]">
+                                    ${this.state.currentPage === totalPages - 1 ? '모든 응답 완료 / 분석 시작' : '다음 문항으로 (Next)'}
+                                </button>
+                            </div>
+                        </div>
+                    </section>
+                `;
+
+                pageQuestions.forEach(q => {
+                    const radios = document.querySelectorAll(`input[name="${q.id}"]`);
+                    radios.forEach(r => r.addEventListener('change', (e) => {
+                        this.state.answers[q.id] = parseInt(e.target.value, 10);
+                        const answered = pageQuestions.filter(pq => this.state.answers[pq.id]).length;
+                        const pText = document.getElementById('progress-text');
+                        pText.innerText = answered;
+                        pText.className = `text-xl font-mono font-bold ${answered === pageSize ? 'text-orca-gold' : 'text-white'}`;
+                    }));
+                });
+
+                if (this.state.currentPage > 0) document.getElementById('btn-prev-q').addEventListener('click', () => this.setState({ currentPage: this.state.currentPage - 1 }));
+                document.getElementById('btn-next-q').addEventListener('click', () => {
+                    if (pageQuestions.some(q => !this.state.answers[q.id])) return this.showToast('현재 페이지의 8개 문항에 모두 체크해야 합니다.');
+                    if (this.state.currentPage < totalPages - 1) this.setState({ currentPage: this.state.currentPage + 1 });
+                    else this.processResults();
+                });
+            }
+
+            createQuestionHTML(q, index) {
+                const saved = this.state.answers[q.id] || null;
+                return `
+                    <div class="bg-orca-gray p-5 sm:p-8 rounded-xl border border-gray-800 shadow-md">
+                        <p class="text-white text-base sm:text-lg mb-6 font-medium leading-relaxed break-keep"><span class="text-orca-gold mr-2 font-mono font-bold">Q${index}.</span> ${q.text}</p>
+                        <div class="flex flex-col sm:flex-row justify-between items-center max-w-2xl mx-auto gap-4 sm:gap-0">
+                            <span class="text-xs text-gray-500 w-full text-left sm:hidden block mb-1">← 전혀 아니다 (1점)</span>
+                            <div class="flex justify-between w-full sm:flex-1 px-0 sm:px-4">
+                                <span class="text-xs text-gray-500 hidden sm:block text-center w-12">전혀<br>아니다</span>
+                                ${[1, 2, 3, 4, 5, 6, 7].map(score => `<div class="scale-radio"><input type="radio" name="${q.id}" id="${q.id}_${score}" value="${score}" ${saved === score ? 'checked' : ''}><label for="${q.id}_${score}">${score}</label></div>`).join('')}
+                                <span class="text-xs text-gray-500 hidden sm:block text-center w-12">매우<br>그렇다</span>
+                            </div>
+                            <span class="text-xs text-gray-500 w-full text-right sm:hidden block mt-1">매우 그렇다 (7점) →</span>
+                        </div>
+                    </div>
+                `;
+            }
+
+            processResults() {
+                this.setState({ view: 'LOADING' });
+                setTimeout(() => {
+                    const raw = { P:0, B:0, S:0, H:0, R:0, F:0, T:0, C:0 };
+                    
+                    // 응답 신뢰도 (표준 편차 분석)
+                    const reliability = {};
+                    let totalSd = 0;
+                    
+                    ['P', 'B', 'S', 'H', 'R', 'F', 'T', 'C'].forEach(axis => {
+                        const axisQs = this.state.questions.filter(q => q.type === axis);
+                        const scores = axisQs.map(q => this.state.answers[q.id]);
+                        
+                        // 원시 점수 합산
+                        const sum = scores.reduce((a, b) => a + b, 0);
+                        raw[axis] = sum;
+                        
+                        // 표준 편차 계산 (분산 -> 루트)
+                        const mean = sum / 8;
+                        const variance = scores.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / 8;
+                        const sd = Math.sqrt(variance);
+                        totalSd += sd;
+                        
+                        // 1~7점 척도에서 발생 가능한 최대 표준편차는 3. 
+                        // 이를 기준으로 역산하여 100% 신뢰도로 변환.
+                        let relScore = Math.max(0, Math.round(100 - (sd / 3) * 100));
+                        reliability[axis] = relScore;
+                    });
+
+                    // 전체 평균 표준편차 기반의 종합 신뢰도
+                    const overallSd = totalSd / 8;
+                    const overallReliability = Math.max(0, Math.round(100 - (overallSd / 3) * 100));
+                    this.state.reliability = { ...reliability, overall: overallReliability };
+
+                    // 56점 만점 기준의 원시 점수(Raw Data) 저장
+                    this.state.stats = raw;
+
+                    // 메타인지 괴리율 계산용 상대 비율 유지
+                    this.state.actual = {
+                        P: Math.round((raw.P / (raw.P + raw.B)) * 100) || 50,
+                        S: Math.round((raw.S / (raw.S + raw.H)) * 100) || 50,
+                        R: Math.round((raw.R / (raw.R + raw.F)) * 100) || 50,
+                        T: Math.round((raw.T / (raw.T + raw.C)) * 100) || 50
+                    };
+
+                    const archCode = (this.state.actual.P >= 50 ? 'P' : 'B') + (this.state.actual.S >= 50 ? 'S' : 'H') + (this.state.actual.R >= 50 ? 'R' : 'F') + (this.state.actual.T >= 50 ? 'T' : 'C');
+                    this.state.archetype = { code: archCode, ...this.getArchetypes()[archCode] };
+
+                    this.setState({ view: 'STEP_4' });
+                }, 1200);
+            }
+
+            renderLoading() {
+                this.dom.viewContainer.innerHTML = `
+                    <div class="text-center py-32 flex flex-col items-center justify-center">
+                        <div class="w-16 h-16 border-4 border-gray-800 border-t-orca-gold rounded-full animate-spin mb-6"></div>
+                        <h2 class="text-2xl font-bold text-white mb-3 animate-pulse">알고리즘 데이터 매핑 중...</h2>
+                        <p class="text-gray-400 text-sm">사전 메타인지 갭(Gap), 절대 스탯 및 응답 신뢰도를 산출하고 있습니다.</p>
+                    </div>
+                `;
+            }
+
+            renderStep4() {
+                const { archetype: arch, stats, actual, pred, targetCode, reliability } = this.state;
+                const targetInfo = this.getTargetPositions()[targetCode];
+                
+                const pairs = [
+                    { k1:'P', k2:'B', l1:'Player', l2:'Builder', p:pred.P, a:actual.P },
+                    { k1:'S', k2:'H', l1:'Stable', l2:'Hunter', p:pred.S, a:actual.S },
+                    { k1:'R', k2:'F', l1:'Routine', l2:'Flexible', p:pred.R, a:actual.R },
+                    { k1:'T', k2:'C', l1:'Tech', l2:'Close', p:pred.T, a:actual.T }
+                ];
+                
+                let illusionCount = 0, blindCount = 0;
+                let metaItemsHtml = pairs.map(pair => {
+                    const gap = pair.p - pair.a;
+                    let status = '정확한 인지 (객관화 우수)'; let color = 'text-green-400'; let bColor = 'border-green-800';
+                    if (gap > 20) { status = '일루전 (과대평가/착각)'; color = 'text-orca-danger'; bColor = 'border-orca-danger'; illusionCount++; } 
+                    else if (gap < -20) { status = '블라인드 스팟 (미인지 잠재력)'; color = 'text-blue-400'; bColor = 'border-blue-800'; blindCount++; }
+                    
+                    return `
+                        <div class="p-4 bg-[#151515] rounded border-l-4 ${bColor}">
+                            <div class="flex justify-between items-center mb-3">
+                                <span class="font-bold text-gray-200">[${pair.k1}] ${pair.l1} vs [${pair.k2}] ${pair.l2}</span>
+                                <span class="text-xs font-bold ${color} bg-black px-2 py-1 rounded">${status}</span>
+                            </div>
+                            <div class="flex justify-between text-xs text-gray-500 mb-1"><span>자아 예측</span><span>${pair.p} : ${100-pair.p}</span></div>
+                            <div class="w-full bg-gray-800 h-1.5 rounded mb-3"><div class="bg-gray-500 h-full" style="width:${pair.p}%"></div></div>
+                            <div class="flex justify-between text-xs text-white font-bold mb-1"><span>실제 역량 (Fact)</span><span class="text-orca-gold">${pair.a} : ${100-pair.a}</span></div>
+                            <div class="w-full bg-gray-800 h-1.5 rounded"><div class="bg-orca-gold h-full" style="width:${pair.a}%"></div></div>
+                        </div>
+                    `;
+                }).join('');
+
+                let metaBriefing = `마스터님, 비즈니스에서 가장 위험한 것은 '모르는 것'이 아니라 '잘못 알고 있는 것'입니다. 이번 분석을 통해 도출된 메타인지 괴리율은 귀하의 사업 비효율을 초래하는 핵심 원인입니다. <br><br>`;
+                
+                if (illusionCount > 0) {
+                    metaBriefing += `<span class="text-orca-danger font-bold">⚠️ 치명적 '일루전(착각)' 영역이 ${illusionCount}개 발견되었습니다.</span> 스스로는 뛰어나다고 착각하여 에너지를 쏟지만, 실제 현장에서는 그 무기가 전혀 작동하지 않고 오히려 타 축의 역량으로 커버하고 있습니다. 이 착각을 고수하면 조직의 자원과 시간이 극단적으로 낭비됩니다. 즉각 업무 방식을 뜯어고쳐야 합니다.<br><br>`;
+                }
+                if (blindCount > 0) {
+                    metaBriefing += `<span class="text-blue-400 font-bold">💡 '블라인드 스팟(미인지)' 영역이 ${blindCount}개 존재합니다.</span> 본인도 모르는 훌륭한 잠재력이 실무에서 발휘되고 있습니다. 본인이 스스로 과소평가하던 이 능력을 시스템화하여 새로운 주력 무기로 삼으십시오.<br><br>`;
+                }
+                if (illusionCount === 0 && blindCount === 0) {
+                    metaBriefing += `<span class="text-green-400 font-bold">✅ 메타인지가 완벽히 일치합니다.</span> 마스터님의 자아 인지 능력은 극도로 객관적입니다. 착각 없이 본인의 장단점을 정확히 파악하고 있으므로, 이를 토대로 지체 없이 시스템화에 돌입하십시오.`;
+                }
+
+                let sortedKeys = Object.keys(stats).sort((a,b) => stats[b] - stats[a]);
+                const maxKey = sortedKeys[0], minKey = sortedKeys[7];
+                const tNames = { P:'개인영업(P)', B:'조직육성(B)', S:'기존안정(S)', H:'신규개척(H)', R:'계획통제(R)', F:'상황유연(F)', T:'데이터분석(T)', C:'대면장악(C)' };
+
+                this.dom.viewContainer.innerHTML = `
+                    <div class="w-full animate-fade-in pb-10">
+                        <section class="bg-orca-gray p-8 sm:p-12 rounded-xl border border-gray-800 shadow-2xl mb-8 text-center relative overflow-hidden">
+                            <div class="absolute top-0 right-0 p-4 opacity-10"><h1 class="text-9xl font-black italic">O.R.C.A</h1></div>
+                            <h2 class="text-orca-gold font-bold tracking-widest text-sm mb-4 relative z-10">최종 분석 완료</h2>
+                            <div class="w-24 h-24 rounded-full border-4 border-orca-gold flex items-center justify-center bg-[#111] shadow-[0_0_20px_rgba(212,175,55,0.4)] mx-auto mb-6 relative z-10"><span class="text-4xl">👑</span></div>
+                            <h3 class="text-4xl sm:text-5xl font-extrabold text-white mb-2 relative z-10 break-keep">${arch.name}</h3>
+                            <p class="text-xl text-gray-500 font-mono mb-6 relative z-10">Type: ${arch.code}</p>
+                            <p class="text-lg text-orca-gold mb-8 relative z-10">Representative Role Model: <span class="font-bold text-white">${arch.person}</span></p>
+                            <div class="bg-[#111] p-6 sm:p-8 rounded border border-gray-800 text-left relative z-10">
+                                <h4 class="text-white font-bold mb-2">아키타입 총평</h4>
+                                <p class="text-gray-300 leading-relaxed text-base sm:text-lg break-keep">${arch.desc}</p>
+                            </div>
+                        </section>
+
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
+                            <section class="bg-orca-gray p-6 sm:p-8 rounded-xl border border-gray-800 shadow-xl flex flex-col">
+                                <h3 class="text-xl font-bold text-white border-b border-gray-700 pb-3 mb-6 flex justify-between items-end"><span>8각 절대 역량 스탯</span><span class="text-xs text-gray-500 font-normal">항목별 56점 만점 기준</span></h3>
+                                <div class="w-full flex-1 flex justify-center items-center mb-4 min-h-[300px]"><canvas id="web-radar-stats"></canvas></div>
+                                <div class="grid grid-cols-2 gap-4 mt-auto">
+                                    ${Object.entries(stats).map(([k,v]) => `<div class="bg-[#111] p-3 rounded border border-gray-800 flex justify-between items-center"><span class="text-xs text-gray-400">${tNames[k]}</span><span class="text-orca-gold font-bold text-sm">${v} / 56점</span></div>`).join('')}
+                                </div>
+                            </section>
+
+                            <section class="bg-orca-gray p-6 sm:p-8 rounded-xl border border-gray-800 shadow-xl flex flex-col">
+                                <h3 class="text-xl font-bold text-white border-b border-gray-700 pb-3 mb-6 flex justify-between items-end"><span>목표 부합도 분석</span><span class="text-xs text-orca-gold font-normal">Target: ${targetInfo.name}</span></h3>
+                                <div class="w-full flex-1 flex justify-center items-center mb-6 min-h-[300px]"><canvas id="web-radar-target"></canvas></div>
+                                <div class="space-y-3 mt-auto">
+                                    ${Object.keys(stats).map(k => {
+                                        const gap = targetInfo.ideals[k] - stats[k]; const color = gap > 0 ? 'text-orca-danger' : (gap < 0 ? 'text-blue-400' : 'text-gray-500');
+                                        return `<div class="flex justify-between items-center text-xs"><span class="text-gray-400 w-24">${tNames[k]}</span><div class="flex-1 px-3 flex items-center gap-2"><span class="text-gray-600 w-8 text-right">${stats[k]}점</span><div class="flex-1 bg-gray-800 h-1.5 rounded"><div class="bg-orca-gold h-full" style="width:${(stats[k]/56)*100}%"></div></div><span class="text-white font-bold w-8">${targetInfo.ideals[k]}점</span></div><span class="font-bold w-12 text-right ${color}">${gap > 0 ? '필요 +'+gap : '초과 '+Math.abs(gap)}</span></div>`;
+                                    }).join('')}
+                                </div>
+                                <p class="text-xs text-gray-500 mt-4 text-center">※ 우측 수치는 목표 달성을 위해 추가로 보완해야 할 점수(Gap)입니다.</p>
+                            </section>
+                        </div>
+
+                        <!-- 추가된 응답 신뢰도 섹션 -->
+                        <section class="bg-orca-gray p-6 sm:p-8 rounded-xl border border-gray-800 shadow-xl mb-8">
+                            <h3 class="text-xl font-bold text-white border-b border-gray-700 pb-3 mb-6 flex justify-between items-end">
+                                <span>응답 신뢰도 (Consistency Analysis)</span>
+                                <span class="text-xs text-gray-500 font-normal">문항별 표준편차 기반 일관성 검증</span>
+                            </h3>
+                            <div class="flex flex-col sm:flex-row gap-6 items-stretch mb-6">
+                                <div class="w-full sm:w-1/3 flex flex-col items-center justify-center p-6 bg-[#111] rounded border border-gray-700">
+                                    <span class="text-gray-400 text-sm mb-2">전체 응답 신뢰도</span>
+                                    <span class="text-5xl font-extrabold text-orca-gold mb-2">${reliability.overall}%</span>
+                                    <span class="text-xs text-gray-500 px-4 text-center">점수가 낮을수록 스스로 태도에 혼란을 겪고 있음을 뜻합니다.</span>
+                                </div>
+                                <div class="w-full sm:w-2/3 grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                    ${['P','S','R','T','B','H','F','C'].map(k => `
+                                        <div class="bg-[#111] p-4 rounded border border-gray-800 flex flex-col items-center justify-center">
+                                            <span class="text-xs text-gray-400 mb-2">${tNames[k]}</span>
+                                            <span class="text-xl font-bold text-white">${reliability[k]}%</span>
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            </div>
+                            <div class="bg-[#111] p-5 border-l-4 ${reliability.overall >= 80 ? 'border-green-500' : 'border-orca-danger'} rounded">
+                                <p class="text-gray-300 text-sm leading-relaxed break-keep">
+                                    ${reliability.overall >= 80 ? '응답의 일관성이 매우 높습니다. 산출된 역량 스탯과 메타인지 데이터의 팩트 신뢰도가 완벽에 가깝습니다.' : '응답 일관성이 다소 낮습니다. (특정 항목에서 상반된 응답 발생) 스스로 업무 방식에 대해 혼란을 겪고 있거나, 상황에 따라 태도가 급변함을 의미합니다. 결과 해석 시 이를 감안하십시오.'}
+                                </p>
+                            </div>
+                        </section>
+
+                        <section class="bg-orca-gray p-6 sm:p-8 rounded-xl border border-gray-800 shadow-xl mb-8">
+                            <h3 class="text-xl font-bold text-white border-b border-gray-700 pb-3 mb-6">메타인지(자아 인지) 팩트 폭력</h3>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">${metaItemsHtml}</div>
+                            <div class="bg-[#111] p-5 border-l-4 border-orca-gold rounded shadow-inner"><h4 class="text-orca-gold font-bold mb-3 text-lg">💡 마스터를 위한 메타인지 분석 총평</h4><p class="text-gray-300 text-sm leading-relaxed break-keep">${metaBriefing}</p></div>
+                        </section>
+
+                        <section class="bg-orca-gray p-6 sm:p-8 rounded-xl border border-gray-800 shadow-xl mb-8">
+                            <h3 class="text-xl font-bold text-white border-b border-gray-700 pb-3 mb-6">극단적 효율을 위한 마스터 행동 지침</h3>
+                            <div class="space-y-6">
+                                <div class="p-6 bg-[#111] border border-gray-700 border-t-4 border-t-orca-gold rounded">
+                                    <h4 class="text-lg font-bold text-white mb-2">1. 장점 극대화 (Leverage)</h4>
+                                    <p class="text-gray-400 text-sm leading-relaxed break-keep">현재 가장 압도적인 무기는 <strong>[${tNames[maxKey]}](${stats[maxKey]}점)</strong>입니다. 이 능력은 타인이 쉽게 범접할 수 없는 영역입니다. 본인의 업무 시간 80%를 이 영역에 집중하십시오. 이것을 개인의 노동력으로만 낭비하지 말고, 시스템의 메인 엔진으로 사용해 레버리지를 일으켜야 합니다.</p>
+                                </div>
+                                <div class="p-6 bg-[#111] border border-gray-700 border-t-4 border-t-gray-500 rounded">
+                                    <h4 class="text-lg font-bold text-white mb-2">2. 단점 시스템 보강 (Systematize)</h4>
+                                    <p class="text-gray-400 text-sm leading-relaxed break-keep">가장 심각한 취약점은 <strong>[${tNames[minKey]}](${stats[minKey]}점)</strong>입니다. 극단적 효율을 추구한다면 <strong>자신의 약점을 노력으로 극복하려는 시도를 즉시 멈추십시오.</strong> 이는 엄청난 시간 낭비입니다. 해당 역량을 보유한 파트너를 즉시 영입하거나, 자동화된 DB/매뉴얼을 구축하여 그 공백을 완벽히 '외주화' 하십시오.</p>
+                                </div>
+                            </div>
+                        </section>
+
+                        <div class="bg-gradient-to-r from-orca-gray to-[#111] p-8 rounded-xl border border-orca-gold shadow-[0_0_20px_rgba(212,175,55,0.15)] text-center">
+                            <h3 class="text-2xl font-bold text-orca-gold mb-3">🖼️ 통합 분석 리포트 원본 이미지 다운로드</h3>
+                            <p class="text-gray-400 text-sm mb-6 break-keep">전체 분석 내용이 하나로 합쳐진 초고해상도 인포그래픽 이미지(단일 PNG)를 추출합니다.</p>
+                            <button id="btn-download-img" class="w-full max-w-md bg-orca-gold text-black font-extrabold py-5 rounded-lg text-lg hover:bg-orca-gold-hover transition shadow-lg hover:shadow-orca-gold/50 mx-auto block">
+                                O.R.C.A 원본 리포트 저장 (PNG)
+                            </button>
+                            <button id="btn-reset" class="text-sm text-gray-500 hover:text-white underline mt-6">시스템 초기화 및 재진단</button>
+                        </div>
+                    </div>
+                `;
+
+                this.renderDashboardCharts();
+
+                document.getElementById('btn-download-img').addEventListener('click', () => this.generateSinglePNG());
+                document.getElementById('btn-reset').addEventListener('click', () => location.reload());
+            }
+
+            renderDashboardCharts() {
+                Chart.defaults.color = '#888'; Chart.defaults.font.family = 'Pretendard';
+                const { stats, targetCode } = this.state;
+                const targetInfo = this.getTargetPositions()[targetCode];
+                
+                const c1 = new Chart(document.getElementById('web-radar-stats'), {
+                    type: 'radar',
+                    data: { labels: this.chartLabels, datasets: [{ data: [stats.P, stats.S, stats.R, stats.T, stats.B, stats.H, stats.F, stats.C], backgroundColor: 'rgba(212, 175, 55, 0.4)', borderColor: '#d4af37', borderWidth: 2, pointBackgroundColor: '#fff' }] },
+                    options: { responsive: true, maintainAspectRatio: false, scales: { r: { min: 0, max: this.maxScore, ticks: { display: false, stepSize: 14 }, grid: { color: '#333' }, angleLines: { color: '#333' }, pointLabels: { color: '#fff', font: { size: 11, weight:'bold' } } } }, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => `${ctx.raw} / 56점` } } } }
+                });
+
+                const c2 = new Chart(document.getElementById('web-radar-target'), {
+                    type: 'radar',
+                    data: { labels: this.chartLabels, datasets: [
+                        { label: '현재 역량', data: [stats.P, stats.S, stats.R, stats.T, stats.B, stats.H, stats.F, stats.C], backgroundColor: 'rgba(212, 175, 55, 0.5)', borderColor: '#d4af37', borderWidth: 2 },
+                        { label: '목표치', data: [targetInfo.ideals.P, targetInfo.ideals.S, targetInfo.ideals.R, targetInfo.ideals.T, targetInfo.ideals.B, targetInfo.ideals.H, targetInfo.ideals.F, targetInfo.ideals.C], backgroundColor: 'rgba(255, 255, 255, 0.1)', borderColor: 'rgba(255, 255, 255, 0.5)', borderDash: [5,5], borderWidth: 2 }
+                    ]},
+                    options: { responsive: true, maintainAspectRatio: false, scales: { r: { min: 0, max: this.maxScore, ticks: { display: false }, grid: { color: '#333' }, angleLines: { color: '#333' }, pointLabels: { color: '#fff', font: { size: 10 } } } }, plugins: { legend: { display: true, position: 'bottom', labels: {color:'#ccc'} } } }
+                });
+
+                this.state.charts.push(c1, c2);
+            }
+
+            async generateSinglePNG() {
+                const btn = document.getElementById('btn-download-img');
+                btn.disabled = true;
+                btn.innerHTML = `<span class="animate-pulse">초고해상도 렌더링 중... (최대 10초 소요)</span>`;
+
+                try {
+                    this.buildHiddenExportDOM(); 
+                    await new Promise(r => setTimeout(r, 1000)); // DOM 안정화
+                    this.renderHiddenExportCharts();
+                    await new Promise(r => setTimeout(r, 800)); // 차트 애니메이션 완벽 종료 대기
+
+                    const renderer = this.dom.exportRenderer;
+                    const opts = { 
+                        scale: 2, 
+                        useCORS: true, 
+                        backgroundColor: '#121212',
+                        logging: false,
+                        windowWidth: 800
+                    };
+
+                    const canvas = await html2canvas(renderer, opts);
+                    const imgUrl = canvas.toDataURL('image/png');
+                    
+                    const a = document.createElement('a');
+                    a.style.display = 'none';
+                    a.href = imgUrl;
+                    a.download = `ORCA_Report_${this.state.userInfo.name}_합본.png`;
+                    document.body.appendChild(a);
+                    a.click();
+                    
+                    this.showToast('원본 PNG 이미지 다운로드가 완료되었습니다.', 'success');
+                    btn.innerHTML = `PNG 저장 완료 ✔`;
+                    
+                } catch (err) {
+                    console.error("Export Error:", err);
+                    this.showToast('이미지 생성 중 오류가 발생했습니다. 브라우저 메모리 문제일 수 있습니다.');
+                    btn.disabled = false;
+                    btn.innerText = '리포트 다시 다운로드 (PNG)';
+                } finally {
+                    this.dom.exportRenderer.innerHTML = '';
+                }
+            }
+
+            buildHiddenExportDOM() {
+                const { userInfo, stats, actual, archetype: arch, targetCode, pred, reliability } = this.state;
+                const today = new Date().toISOString().split('T')[0];
+                const targetInfo = this.getTargetPositions()[targetCode];
+                const tNames = { P:'개인영업(P)', B:'조직육성(B)', S:'기존안정(S)', H:'신규개척(H)', R:'계획통제(R)', F:'상황유연(F)', T:'데이터분석(T)', C:'대면장악(C)' };
+                let sortedKeys = Object.keys(stats).sort((a,b) => stats[b] - stats[a]);
+                const maxKey = sortedKeys[0], minKey = sortedKeys[7];
+
+                // 세로로 길게 연결된 하나의 거대한 인포그래픽 구성 (신뢰도 추가 적용)
+                this.dom.exportRenderer.innerHTML = `
+                    <!-- 1. 커버 -->
+                    <div class="export-section justify-center"><div class="bg-pattern"></div><div class="content-layer justify-center">
+                        <div class="w-full text-center border-y border-orca-gold py-16 bg-black bg-opacity-80 my-auto"><p class="text-orca-gold tracking-widest text-xl mb-4">METACOGNITION FACT-CHECK REPORT</p><h1 class="text-8xl font-black text-white mb-4">O.R.C.A</h1><p class="text-gray-400 text-2xl font-light">Octagonal Radar Capacity Assessment</p></div>
+                        <div class="w-full mt-auto bg-[#1a1a1a] p-10 border-l-4 border-orca-gold text-xl"><div class="grid grid-cols-2 gap-6"><div class="text-gray-500">소속 본부</div><div class="text-white font-bold text-right">${userInfo.branch}</div><div class="text-gray-500">성명</div><div class="text-white font-bold text-right text-2xl">${userInfo.name}</div><div class="text-gray-500">업무 구분</div><div class="text-white font-bold text-right">${userInfo.role}</div><div class="text-gray-500">진단 일자</div><div class="text-orca-gold font-mono text-right">${today}</div></div></div>
+                    </div></div>
+
+                    <!-- 2. 총평 -->
+                    <div class="export-section"><div class="bg-pattern"></div><div class="content-layer">
+                        <h2 class="text-4xl font-bold text-white border-b border-gray-700 pb-6 mb-12">최종 아키타입 분석</h2>
+                        <div class="flex-1 flex flex-col justify-center items-center text-center px-10">
+                            <div class="w-40 h-40 rounded-full border-4 border-orca-gold flex items-center justify-center mb-10 bg-[#111] shadow-[0_0_40px_rgba(212,175,55,0.4)]"><span class="text-6xl">👑</span></div>
+                            <h3 class="text-6xl font-black text-white mb-4">${arch.name}</h3><p class="text-3xl text-gray-500 font-mono mb-8">[ ${arch.code} ]</p>
+                            <p class="text-2xl text-orca-gold mb-12">Role Model : <span class="font-bold text-white">${arch.person}</span></p>
+                            <div class="bg-[#1a1a1a] p-10 rounded border border-gray-700 text-left leading-relaxed text-gray-300 text-2xl w-full">${arch.desc}</div>
+                        </div>
+                    </div></div>
+
+                    <!-- 3. 스탯 -->
+                    <div class="export-section"><div class="bg-pattern"></div><div class="content-layer flex flex-col">
+                        <h2 class="text-4xl font-bold text-white border-b border-gray-700 pb-6 mb-10 flex justify-between items-end"><span>8각 절대 역량 스탯</span><span class="text-xl text-gray-500 font-normal">56점 만점 기준</span></h2>
+                        <div class="w-full flex-1 flex justify-center mb-10 min-h-[450px]"><canvas id="exp-radar-stats"></canvas></div>
+                        <div class="grid grid-cols-2 gap-x-12 gap-y-8 mt-auto">
+                            ${Object.entries(stats).map(([k,v]) => `<div><div class="flex justify-between text-xl mb-3"><span class="text-gray-300">${tNames[k]}</span><span class="text-orca-gold font-bold">${v} / 56점</span></div><div class="w-full bg-gray-800 h-4 rounded"><div class="bg-orca-gold h-full" style="width:${(v/56)*100}%"></div></div></div>`).join('')}
+                        </div>
+                    </div></div>
+
+                    <!-- 추가: 응답 신뢰도 검증 -->
+                    <div class="export-section"><div class="bg-pattern"></div><div class="content-layer">
+                        <h2 class="text-4xl font-bold text-white border-b border-gray-700 pb-6 mb-10">응답 신뢰도 (Consistency Analysis)</h2>
+                        <div class="flex-1 flex flex-col justify-center">
+                            <div class="bg-[#111] p-10 rounded border border-gray-700 flex flex-col items-center justify-center mb-10">
+                                <span class="text-2xl text-gray-400 mb-4">전체 응답 신뢰도 (표준편차 검증)</span>
+                                <span class="text-7xl font-extrabold text-orca-gold mb-6">${reliability.overall}%</span>
+                                <p class="text-gray-500 text-lg">${reliability.overall >= 80 ? '응답의 일관성이 높으며, 분석 결과의 신뢰도가 완벽에 가깝습니다.' : '응답 일관성이 낮습니다. 스스로 업무 방식에 대해 혼란을 겪고 있습니다.'}</p>
+                            </div>
+                            <h3 class="text-2xl font-bold text-white mb-6">각 항목별 신뢰도</h3>
+                            <div class="grid grid-cols-2 gap-6">
+                                ${['P','S','R','T','B','H','F','C'].map(k => `
+                                    <div class="bg-[#1a1a1a] p-5 rounded border border-gray-800 flex justify-between items-center">
+                                        <span class="text-xl text-gray-400">${tNames[k]}</span>
+                                        <span class="text-2xl font-bold text-white">${reliability[k]}%</span>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                    </div></div>
+
+                    <!-- 4. 메타인지 -->
+                    <div class="export-section"><div class="bg-pattern"></div><div class="content-layer">
+                        <h2 class="text-4xl font-bold text-white border-b border-gray-700 pb-6 mb-10">메타인지(자아 인지) 팩트 폭력</h2>
+                        <div class="space-y-6 flex-1">
+                            ${['P','S','R','T'].map(k => {
+                                const k2 = k==='P'?'B':k==='S'?'H':k==='R'?'F':'C'; const p = pred[k], a = actual[k], gap = p - a;
+                                let status = '객관화 우수'; let c = 'text-green-400'; let bc = 'border-green-800';
+                                if(gap>20){ status='일루전 (과대평가)'; c='text-orca-danger'; bc='border-orca-danger'; } else if(gap<-20){ status='블라인드스팟 (미인지)'; c='text-blue-400'; bc='border-blue-800'; }
+                                return `<div class="bg-[#111] p-6 border-l-4 ${bc} rounded"><div class="flex justify-between mb-4"><h3 class="text-2xl font-bold text-white">[${k}] vs [${k2}] 괴리율</h3><span class="text-xl font-bold ${c}">${status}</span></div><div class="flex text-lg text-gray-400 justify-between mb-2"><span>예측</span><span>${p} : ${100-p}</span></div><div class="w-full bg-gray-800 h-3 rounded mb-5"><div class="bg-gray-500 h-full" style="width:${p}%"></div></div><div class="flex text-lg text-white font-bold justify-between mb-2"><span>실제 측정 (Fact)</span><span class="text-orca-gold">${a} : ${100-a}</span></div><div class="w-full bg-gray-800 h-3 rounded"><div class="bg-orca-gold h-full" style="width:${a}%"></div></div></div>`;
+                            }).join('')}
+                        </div>
+                    </div></div>
+
+                    <!-- 5. 갭 분석 -->
+                    <div class="export-section"><div class="bg-pattern"></div><div class="content-layer flex flex-col">
+                        <h2 class="text-4xl font-bold text-white border-b border-gray-700 pb-6 mb-8">목표 포지션 부합도 </h2>
+                        <h3 class="text-3xl text-orca-gold text-center mb-8 font-bold">지향 목표 : ${targetInfo.name}</h3>
+                        <div class="w-full flex-1 flex justify-center mb-10 min-h-[450px]"><canvas id="exp-radar-target"></canvas></div>
+                        <div class="bg-[#111] p-8 border border-gray-700 rounded mt-auto">
+                            <h3 class="text-2xl font-bold text-white mb-8">목표 달성 필요 역량 (Gap)</h3>
+                            <div class="space-y-6">
+                                ${Object.keys(stats).map(k => {
+                                    const gap = targetInfo.ideals[k] - stats[k]; const c = gap > 0 ? 'text-orca-danger' : (gap < 0 ? 'text-blue-400' : 'text-gray-500');
+                                    return `<div class="flex items-center text-xl"><span class="text-gray-400 w-44">${tNames[k]}</span><span class="text-gray-600 w-16 text-right">${stats[k]}점</span><div class="flex-1 px-8"><div class="w-full bg-gray-800 h-4 rounded"><div class="bg-orca-gold h-full" style="width:${(stats[k]/56)*100}%"></div></div></div><span class="text-white w-16 font-bold">${targetInfo.ideals[k]}점</span><span class="font-bold w-24 text-right ${c}">${gap > 0 ? '보완 +'+gap : '초과'}</span></div>`;
+                                }).join('')}
+                            </div>
+                        </div>
+                    </div></div>
+
+                    <!-- 6. 행동 지침 -->
+                    <div class="export-section" style="border-bottom:none;"><div class="bg-pattern"></div><div class="content-layer">
+                        <h2 class="text-4xl font-bold text-white border-b border-gray-700 pb-6 mb-12">마스터 행동 지침 (Action Guide)</h2>
+                        <div class="space-y-10 flex-1">
+                            <div class="bg-[#1a1a1a] p-10 rounded border-t-8 border-orca-gold shadow-2xl">
+                                <h3 class="text-3xl font-bold text-white mb-4">1. 강점 레버리지 전략</h3>
+                                <p class="text-gray-300 text-2xl leading-relaxed break-keep">현재 가장 압도적인 무기는 <strong>[${tNames[maxKey]}](${stats[maxKey]}점)</strong>입니다. 극단적 효율의 첫 단추는 이것을 개인의 노동력으로 소모하지 않는 것입니다. 본인의 강점을 시스템의 '엔진'으로 세팅하여 조직 전체에 레버리지를 일으키십시오.</p>
+                            </div>
+                            <div class="bg-[#1a1a1a] p-10 rounded border-t-8 border-gray-500 shadow-2xl">
+                                <h3 class="text-3xl font-bold text-white mb-4">2. 단점 '외주화' 방안</h3>
+                                <p class="text-gray-300 text-2xl leading-relaxed break-keep">최약점인 <strong>[${tNames[minKey]}](${stats[minKey]}점)</strong>을 스스로 극복하려 하지 마십시오. 노력으로 약점을 메우는 것은 완벽한 비효율입니다. 해당 역량을 지닌 파트너를 기용하거나, 자동화된 DB 프로세스로 공백을 완전히 '외주화(Systematize)' 해야 합니다.</p>
+                            </div>
+                            <div class="bg-[#1a1a1a] p-10 rounded border-t-8 border-orca-danger shadow-2xl">
+                                <h3 class="text-3xl font-bold text-white mb-4">3. 메타인지 재조정 결론</h3>
+                                <p class="text-gray-300 text-2xl leading-relaxed break-keep">오늘 도출된 팩트 데이터를 기반으로, 본인이 지향하던 목표 포지션(${targetInfo.name})이 실제 역량과 맞는지 재검토하십시오. 사업가는 착각을 배제하고 냉철한 지표 위에서만 시스템을 세팅해야 성공할 수 있습니다.</p>
+                            </div>
+                        </div>
+                        <div class="text-center mt-auto pt-10"><p class="text-orca-gold font-bold text-3xl mb-3">"비즈니스는 고군분투가 아니라, 극단적 효율의 시스템이다."</p><p class="text-gray-500 text-xl font-mono">O.R.C.A Metacognition System</p></div>
+                    </div></div>
+                `;
+            }
+
+            renderHiddenExportCharts() {
+                const { stats, targetCode } = this.state;
+                const targetInfo = this.getTargetPositions()[targetCode];
+                Chart.defaults.color = '#fff';
+                
+                const rOpts = { animation: false, responsive: false, scales: { r: { min: 0, max: this.maxScore, ticks: { display: false }, pointLabels: { font: { size: 20, weight: 'bold' } }, grid: { color: 'rgba(255,255,255,0.2)' }, angleLines: { color: 'rgba(255,255,255,0.2)' } } }, plugins: { legend: { display: false } } };
+
+                new Chart(document.getElementById('exp-radar-stats'), {
+                    type: 'radar',
+                    data: { labels: this.chartLabels, datasets: [{ data: [stats.P, stats.S, stats.R, stats.T, stats.B, stats.H, stats.F, stats.C], backgroundColor: 'rgba(212,175,55,0.4)', borderColor: '#d4af37', borderWidth: 3 }] },
+                    options: rOpts
+                });
+
+                new Chart(document.getElementById('exp-radar-target'), {
+                    type: 'radar',
+                    data: { labels: this.chartLabels, datasets: [
+                        { label: '현재 역량', data: [stats.P, stats.S, stats.R, stats.T, stats.B, stats.H, stats.F, stats.C], backgroundColor: 'rgba(212,175,55,0.5)', borderColor: '#d4af37', borderWidth: 3 },
+                        { label: '목표치', data: [targetInfo.ideals.P, targetInfo.ideals.S, targetInfo.ideals.R, targetInfo.ideals.T, targetInfo.ideals.B, targetInfo.ideals.H, targetInfo.ideals.F, targetInfo.ideals.C], backgroundColor: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.8)', borderDash: [5,5], borderWidth: 3 }
+                    ]},
+                    options: { ...rOpts, plugins: { legend: { display: true, position: 'bottom', labels: { color: '#fff', font: { size: 22 } } } } }
+                });
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => { window.orcaApp = new OrcaSystem(); });
+    </script>
+</body>
+</html>
